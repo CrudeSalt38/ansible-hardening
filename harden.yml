@@ -1,0 +1,166 @@
+---
+# Baseline hardening for Debian/Ubuntu servers (loosely based on CIS benchmark ideas).
+# Idempotent: a second run reports changed=0.
+- name: Baseline server hardening
+  hosts: all
+  become: true
+  vars:
+    ssh_max_auth_tries: 3
+    ssh_client_alive_interval: 300
+    ssh_client_alive_count_max: 2
+    ssh_permit_root_login: "no"
+    # Set to false if you have not installed an SSH key yet, or you lock yourself out.
+    ssh_password_authentication: "no"
+    pass_max_days: 90
+    pass_min_days: 1
+    pass_warn_age: 7
+    default_umask: "027"
+    banner_text: "Authorized use only. Activity may be monitored and reported."
+    disabled_kernel_modules: [cramfs, freevxfs, hfs, hfsplus, udf, usb-storage]
+    sysctl_settings:
+      net.ipv4.conf.all.rp_filter: "1"
+      net.ipv4.conf.all.accept_redirects: "0"
+      net.ipv4.conf.all.send_redirects: "0"
+      net.ipv4.conf.all.accept_source_route: "0"
+      net.ipv4.icmp_echo_ignore_broadcasts: "1"
+      net.ipv4.tcp_syncookies: "1"
+      kernel.randomize_va_space: "2"
+      fs.suid_dumpable: "0"
+
+  tasks:
+    - name: Install unattended-upgrades for automatic security updates
+      ansible.builtin.apt:
+        name: unattended-upgrades
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+      tags: [packages]
+
+    - name: Enable automatic security updates
+      ansible.builtin.copy:
+        dest: /etc/apt/apt.conf.d/20auto-upgrades
+        content: |
+          APT::Periodic::Update-Package-Lists "1";
+          APT::Periodic::Unattended-Upgrade "1";
+        owner: root
+        group: root
+        mode: "0644"
+      tags: [packages]
+
+    - name: Ensure sshd drop-in directory exists
+      ansible.builtin.file:
+        path: /etc/ssh/sshd_config.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      tags: [ssh]
+
+    - name: Write sshd hardening drop-in
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/00-hardening.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Managed by Ansible (harden.yml)
+          PermitRootLogin {{ ssh_permit_root_login }}
+          PasswordAuthentication {{ ssh_password_authentication }}
+          PermitEmptyPasswords no
+          MaxAuthTries {{ ssh_max_auth_tries }}
+          X11Forwarding no
+          ClientAliveInterval {{ ssh_client_alive_interval }}
+          ClientAliveCountMax {{ ssh_client_alive_count_max }}
+          Banner /etc/issue.net
+      notify: Validate and reload sshd
+      tags: [ssh]
+
+    - name: Set login banner
+      ansible.builtin.copy:
+        dest: /etc/issue.net
+        content: "{{ banner_text }}\n"
+        owner: root
+        group: root
+        mode: "0644"
+      tags: [ssh]
+
+    - name: Apply password ageing defaults in login.defs
+      ansible.builtin.lineinfile:
+        path: /etc/login.defs
+        regexp: '^\s*{{ item.key }}\s'
+        line: "{{ item.key }}   {{ item.value }}"
+      loop:
+        - { key: PASS_MAX_DAYS, value: "{{ pass_max_days }}" }
+        - { key: PASS_MIN_DAYS, value: "{{ pass_min_days }}" }
+        - { key: PASS_WARN_AGE, value: "{{ pass_warn_age }}" }
+        - { key: UMASK, value: "{{ default_umask }}" }
+      tags: [accounts]
+
+    - name: Tighten permissions on account files
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        owner: root
+        group: "{{ item.group }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - { path: /etc/passwd, group: root, mode: "0644" }
+        - { path: /etc/group, group: root, mode: "0644" }
+        - { path: /etc/shadow, group: shadow, mode: "0640" }
+        - { path: /etc/gshadow, group: shadow, mode: "0640" }
+      tags: [accounts]
+
+    - name: Ensure config directories exist
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop:
+        - /etc/modprobe.d
+        - /etc/sysctl.d
+      tags: [kernel]
+
+    - name: Blacklist unused filesystems and USB storage
+      ansible.builtin.copy:
+        dest: /etc/modprobe.d/99-hardening.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Managed by Ansible (harden.yml)
+          {% for m in disabled_kernel_modules %}
+          install {{ m }} /bin/true
+          {% endfor %}
+      tags: [kernel]
+
+    - name: Write kernel network and memory hardening settings
+      ansible.builtin.copy:
+        dest: /etc/sysctl.d/99-hardening.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Managed by Ansible (harden.yml)
+          {% for key, value in sysctl_settings.items() %}
+          {{ key }} = {{ value }}
+          {% endfor %}
+      notify: Reload sysctl
+      tags: [kernel]
+
+  handlers:
+    - name: Validate and reload sshd
+      ansible.builtin.command: sshd -t
+      changed_when: true
+      notify: Reload sshd service
+
+    - name: Reload sshd service
+      ansible.builtin.service:
+        name: ssh
+        state: reloaded
+      failed_when: false   # service may not be running in containers or CI images
+
+    - name: Reload sysctl
+      ansible.builtin.command: sysctl --system
+      changed_when: true
+      failed_when: false   # some keys are read-only inside containers

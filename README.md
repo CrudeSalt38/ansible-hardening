@@ -1,5 +1,7 @@
 # ansible-hardening
 
+[![CI](https://github.com/CrudeSalt38/ansible-hardening/actions/workflows/ci.yml/badge.svg)](https://github.com/CrudeSalt38/ansible-hardening/actions/workflows/ci.yml)
+
 One Ansible playbook (`harden.yml`) that applies a baseline security configuration to Debian/Ubuntu servers, plus a script that proves the result and a CI pipeline that tests it on a real Ubuntu machine.
 
 ## What it configures
@@ -36,3 +38,22 @@ For remote hosts, edit `inventory.ini`.
 - Handlers validate (`sshd -t`) before reloading sshd.
 - Inspired by CIS benchmark ideas; it is **not** a full CIS implementation and has not been audited by a third party.
 - No firewall or auditd rules yet (listed as next steps).
+
+## Proof it works
+- CI (badge above) applies the playbook on a fresh Ubuntu runner, requires a second run to report `changed=0`, then runs `verify.sh`.
+- Second run on an Ubuntu 24.04 VM:
+```
+PLAY RECAP *****************************************************
+localhost : ok=11  changed=0  unreachable=0  failed=0  skipped=0
+```
+- `verify.sh` (reads the real system state, including `sshd -T`):
+```
+PASS  sshd: root login disabled
+PASS  sshd: MaxAuthTries 3
+PASS  sshd: effective config valid
+PASS  login.defs: PASS_MAX_DAYS 90
+PASS  /etc/shadow mode 0640
+PASS  sysctl: syncookies configured
+PASS  modprobe: cramfs disabled
+... (12 checks, all PASS)
+```

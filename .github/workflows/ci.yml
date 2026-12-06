@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install ansible-core ansible-lint yamllint
+      - run: yamllint -c yamllint.yaml .
+      - run: ansible-playbook harden.yml --syntax-check
+      - run: ansible-lint harden.yml
+
+  apply:
+    name: Apply, check idempotence, verify
+    needs: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install ansible-core
+      - name: Prepare sshd so the config can be validated
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q openssh-server python3-apt
+          sudo mkdir -p /run/sshd
+          sudo ssh-keygen -A
+      - name: First run (applies changes)
+        run: ansible-playbook harden.yml -e ansible_python_interpreter=/usr/bin/python3
+      - name: Second run must change nothing (idempotence)
+        run: |
+          ansible-playbook harden.yml -e ansible_python_interpreter=/usr/bin/python3 | tee second-run.log
+          grep -E 'changed=0 ' second-run.log
+      - name: Verify hardened state
+        run: chmod +x verify.sh && sudo ./verify.sh
